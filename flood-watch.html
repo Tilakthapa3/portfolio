@@ -46,6 +46,8 @@
   .badge.NORMAL { background: var(--ok); }
   .badge.WARNING { background: var(--warn); }
   .badge.DANGER { background: var(--danger); }
+  .badge.OUTLIER { background: #fff; color: var(--danger); border: 1.5px dashed var(--danger); font-weight: 600; }
+  .outlier-note { display: block; color: var(--danger); font-size: 0.88em; margin-top: 2px; }
   .stale-mark { color: var(--danger); font-size: 0.85em; }
   .muted { color: var(--muted); }
   .small { font-size: 0.88em; }
@@ -140,6 +142,9 @@ const I18N = {
     reporting: "reporting", fresh: "fresh", staleN: "stale", atWarning: "at warning", atDanger: "at danger",
     updated: "Updated", ago: "min ago", stationsShown: "stations shown",
     dangerHeading: "Stations at danger level", warningHeading: "Stations at warning level",
+    outlier: "Danger — unconfirmed outlier",
+    outlierNote: "⚠ Unconfirmed outlier: far above danger while other stations on the same river read normal — possibly a sensor fault. Shown, never hidden; treat as unverified until DHM or the next snapshot confirms it.",
+    unconfirmedN: "unconfirmed",
     noneAbove: "No stations above warning level right now.",
     loadError: "Could not load the latest snapshot. Check back in a few minutes.",
     trendRising: "Rising", trendFalling: "Falling", trendSteady: "Steady"
@@ -168,6 +173,9 @@ const I18N = {
     reporting: "रिपोर्ट गर्दै", fresh: "ताजा", staleN: "पुरानो", atWarning: "चेतावनीमा", atDanger: "खतरामा",
     updated: "अद्यावधिक", ago: "मिनेट अघि", stationsShown: "स्टेसन देखाइएको",
     dangerHeading: "खतरा सतहमा पुगेका स्टेसन", warningHeading: "चेतावनी सतहमा पुगेका स्टेसन",
+    outlier: "खतरा — अपुष्ट असामान्य मापन",
+    outlierNote: "⚠ अपुष्ट असामान्य मापन: एउटै नदीका अन्य स्टेसन सामान्य हुँदा यो खतरा सतहभन्दा धेरै माथि छ — सेन्सर खराबी हुन सक्छ। लुकाइएको छैन; DHM वा अर्को स्न्यापसटले पुष्टि नगरेसम्म अपुष्ट मान्नुहोस्।",
+    unconfirmedN: "अपुष्ट",
     noneAbove: "अहिले कुनै पनि स्टेसन चेतावनी सतहभन्दा माथि छैन।",
     loadError: "पछिल्लो स्न्यापसट लोड गर्न सकिएन। केही मिनेटमा फेरि प्रयास गर्नुहोस्।",
     trendRising: "बढ्दो", trendFalling: "घट्दो", trendSteady: "स्थिर"
@@ -195,7 +203,24 @@ function applyLang() {
   if (snapshot) render(snapshot);
 }
 
+function markOutliers(d) {
+  // A lone DANGER reading far above its threshold while every other
+  // station on the same river reads normal is more likely a DHM sensor
+  // fault than a flood (seen 2026-12-20: Babai at Ghuiyabari). Flag it
+  // as unconfirmed — never hide it, since hiding a real flood is worse.
+  const river = (name) => String(name || "").split(" at ")[0].trim().toLowerCase();
+  for (const s of d.stations) {
+    s.outlier = false;
+    if (s.severity !== "DANGER" || s.margin_vs_warning == null || s.margin_vs_warning < 1) continue;
+    if (String(s.trend || "").toUpperCase() === "RISING") continue;
+    const neighbours = d.stations.filter((o) => o !== s && river(o.name) === river(s.name)
+      && o.margin_vs_warning != null);
+    if (neighbours.length >= 2 && neighbours.every((o) => o.severity === "NORMAL")) s.outlier = true;
+  }
+}
+
 function render(d) {
+  markOutliers(d);
   const ageMin = Math.max(0, Math.round((Date.now() - new Date(d.generated_at_utc).getTime()) / 60000));
   document.getElementById("updatedLine").textContent =
     `${t("updated")}: ${esc(d.generated_at_npt)} (${ageMin} ${t("ago")})`;
@@ -206,7 +231,9 @@ function render(d) {
     `<span class="chip"><b>${d.fresh}</b> ${t("fresh")}</span>` +
     `<span class="chip"><b>${d.stale}</b> ${t("staleN")}</span>` +
     `<span class="chip warn"><b>${d.warning}</b> ${t("atWarning")}</span>` +
-    `<span class="chip danger"><b>${d.danger}</b> ${t("atDanger")}</span>`;
+    `<span class="chip danger"><b>${d.danger}</b> ${t("atDanger")}` +
+    (d.stations.some((s) => s.outlier)
+      ? ` (${d.stations.filter((s) => s.outlier).length} ${t("unconfirmedN")})` : "") + `</span>`;
 
   const withMargin = d.stations.filter((s) => s.margin_vs_warning != null)
     .sort((a, b) => b.margin_vs_warning - a.margin_vs_warning);
@@ -225,7 +252,8 @@ function render(d) {
     if (!list.length) return "";
     const items = list.map((s) =>
       `<li><span><a href="${esc(s.station_url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` +
-      `<span class="muted"> · ${esc(s.district || "—")} · ${fmt(s.water_level)} m</span></span>` +
+      `<span class="muted"> · ${esc(s.district || "—")} · ${fmt(s.water_level)} m</span>` +
+      (s.outlier ? `<span class="outlier-note">${t("outlierNote")}</span>` : "") + `</span>` +
       `<span class="margin over">+${s.margin_vs_warning.toFixed(2)} m</span></li>`).join("");
     return `<h2>${heading}</h2><div class="card"><ul class="rank">${items}</ul></div>`;
   };
@@ -263,7 +291,9 @@ function renderRows(d) {
       `<td>${esc(s.district || "—")}</td><td>${esc(s.basin || "—")}</td>` +
       `<td class="num">${fmt(s.water_level)}</td><td class="num">${fmt(s.warning_level)}</td><td class="num">${fmt(s.danger_level)}</td>` +
       `<td class="num">${mHtml}</td><td>${trendLabel(s.trend)}</td><td>${esc(s.measured_at_npt)}</td>` +
-      `<td><span class="badge ${s.severity}">${t(s.severity === "NORMAL" ? "normal" : s.severity === "WARNING" ? "warning" : "danger")}</span></td></tr>`;
+      `<td>${s.outlier
+        ? `<span class="badge OUTLIER">${t("outlier")}</span>`
+        : `<span class="badge ${s.severity}">${t(s.severity === "NORMAL" ? "normal" : s.severity === "WARNING" ? "warning" : "danger")}</span>`}</td></tr>`;
   }).join("");
   document.getElementById("rowCount").textContent = `${rows.length} / ${d.stations.length} ${t("stationsShown")}`;
 }
