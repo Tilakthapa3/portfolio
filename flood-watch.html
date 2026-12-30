@@ -216,6 +216,15 @@ function markOutliers(d) {
     const neighbours = d.stations.filter((o) => o !== s && river(o.name) === river(s.name)
       && o.margin_vs_warning != null);
     if (neighbours.length >= 2 && neighbours.every((o) => o.severity === "NORMAL")) s.outlier = true;
+    // Second path (seen 2026-12-30: Balan Khola Bridge, 1299.23 m against a
+    // 105 m warning, measured 2026-12-27): some stations have no same-river
+    // neighbours to corroborate against (the name carries no " at "), so an
+    // impossible stale reading slipped through as plain DANGER. A stale
+    // reading 10 m+ over warning while every other station in the country
+    // reads normal is unconfirmed, whatever its name.
+    const others = d.stations.filter((o) => o !== s && o.margin_vs_warning != null);
+    if (s.stale && s.margin_vs_warning >= 10 && others.length >= 2
+      && others.every((o) => o.severity === "NORMAL")) s.outlier = true;
   }
 }
 
@@ -225,7 +234,13 @@ function render(d) {
   document.getElementById("updatedLine").textContent =
     `${t("updated")}: ${esc(d.generated_at_npt)} (${ageMin} ${t("ago")})`;
   document.getElementById("liveDot").classList.toggle("stale", ageMin > d.stale_minutes);
-  document.getElementById("staleBanner").classList.toggle("show", ageMin > d.stale_minutes);
+  // The workflow asks GitHub for a run every 30 minutes, but scheduled runs
+  // actually land only a few times a day (median gap ~7h, Dec 2026), so a
+  // 90-minute banner would show most of the time and train visitors to
+  // ignore it. Per-station stale marks stay at 90 minutes; the big
+  // "update may have failed" banner waits for a truly abnormal gap.
+  const SNAPSHOT_BANNER_MINUTES = 12 * 60;
+  document.getElementById("staleBanner").classList.toggle("show", ageMin > SNAPSHOT_BANNER_MINUTES);
   document.getElementById("chips").innerHTML =
     `<span class="chip"><b>${d.reporting}</b> ${t("reporting")}</span>` +
     `<span class="chip"><b>${d.fresh}</b> ${t("fresh")}</span>` +
