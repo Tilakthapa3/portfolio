@@ -14,6 +14,7 @@ an empty snapshot over a good one.
 
 import json
 import sys
+import time
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
@@ -99,10 +100,31 @@ def is_stale(station, now):
     return now - measured > timedelta(minutes=STALE_MINUTES)
 
 
+def fetch_payload(attempts=8, delay=10):
+    # DHM's endpoint intermittently returns HTTP 500 (first seen
+    # 2026-12-30: every scheduled run failed, yet the same request
+    # succeeds on retry minutes later). Retry with a pause instead of
+    # failing the whole run on one bad response.
+    last_error = None
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(API_URL, method="POST", headers={
+            "User-Agent": "tilakthapa.com flood board (river-watch)",
+            "Accept": "application/json",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+                return json.load(resp)
+        except Exception as e:
+            last_error = e
+            print(f"DHM fetch attempt {attempt}/{attempts} failed: {e}",
+                  file=sys.stderr)
+            if attempt < attempts:
+                time.sleep(delay)
+    raise last_error
+
+
 def build_snapshot():
-    req = urllib.request.Request(API_URL, method="POST")
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
-        payload = json.load(resp)
+    payload = fetch_payload()
     if payload.get("status") != "success":
         raise RuntimeError("API returned status: " + str(payload.get("status")))
     stations, skipped = [], 0
